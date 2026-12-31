@@ -218,7 +218,15 @@ async fn scan_all(state: State<'_, AppState>) -> Result<ScanResponse> {
     Ok(resp)
 }
 
-async fn reveal_inner(state: &State<'_, AppState>, id: &str) -> Result<Zeroizing<String>> {
+/// Error text the UI treats as a silent cancel.
+const CANCELLED: &str = "cancelled";
+
+async fn reveal_inner(
+    app: &tauri::AppHandle,
+    state: &State<'_, AppState>,
+    id: &str,
+    prompt: Option<String>,
+) -> Result<Zeroizing<String>> {
     let entry = state
         .index
         .lock()
@@ -226,6 +234,9 @@ async fn reveal_inner(state: &State<'_, AppState>, id: &str) -> Result<Zeroizing
         .get(id)
         .cloned()
         .ok_or_else(|| AppError::msg("Unknown secret. Refresh and try again."))?;
+    if entry.confirm {
+        confirm_reveal(app, &entry, prompt).await?;
+    }
     state
         .connector(&entry.connector_id)
         .await?
@@ -233,17 +244,65 @@ async fn reveal_inner(state: &State<'_, AppState>, id: &str) -> Result<Zeroizing
         .await
 }
 
+/// Native confirmation for protected secrets. It is shown by the Rust core,
+/// so the webview cannot skip it; the UI only supplies the localized question,
+/// and the secret's path is always appended here.
+async fn confirm_reveal(
+    app: &tauri::AppHandle,
+    entry: &SecretEntry,
+    prompt: Option<String>,
+) -> Result<()> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let what = [entry.source_path.as_slice(), entry.key_path.as_slice()]
+        .concat()
+        .join(" › ");
+    let lead: String = prompt
+        .unwrap_or_else(|| "This secret is in a protected namespace. Continue?".into())
+        .chars()
+        .take(200)
+        .collect();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(format!("{lead}\n\n{what}"))
+        .title("Secret Explorer")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+        .show(move |ok| {
+            let _ = tx.send(ok);
+        });
+    if rx.await.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(AppError::msg(CANCELLED))
+    }
+}
+
 #[tauri::command]
-async fn reveal_secret(state: State<'_, AppState>, id: String) -> Result<String> {
-    let value = reveal_inner(&state, &id).await?;
+fn list_kube_contexts() -> Result<connectors::kubernetes::KubeContexts> {
+    connectors::kubernetes::list_contexts()
+}
+
+#[tauri::command]
+async fn reveal_secret(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    prompt: Option<String>,
+) -> Result<String> {
+    let value = reveal_inner(&app, &state, &id, prompt).await?;
     Ok(value.to_string())
 }
 
 /// Copies a secret without it ever passing through the webview, then wipes the
 /// clipboard after the configured delay if it still holds that value.
 #[tauri::command]
-async fn copy_secret(state: State<'_, AppState>, id: String) -> Result<u64> {
-    let value = reveal_inner(&state, &id).await?;
+async fn copy_secret(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    prompt: Option<String>,
+) -> Result<u64> {
+    let value = reveal_inner(&app, &state, &id, prompt).await?;
     let secs = state.with_store(|s| Ok(s.data.settings.clipboard_clear_secs))?;
     let mut clipboard =
         arboard::Clipboard::new().map_err(|e| AppError::msg(format!("Clipboard: {e}")))?;
@@ -300,6 +359,7 @@ pub fn run() {
             scan_all,
             reveal_secret,
             copy_secret,
+            list_kube_contexts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

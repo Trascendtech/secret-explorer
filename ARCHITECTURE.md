@@ -78,6 +78,39 @@ pub trait Connector: Send + Sync {
 - Not supported yet: regional secrets (`locations/*`), choosing a version other than
   `latest`, and listing across several projects from one source.
 
+### Kubernetes
+
+- Settings: `{"context", "namespaces": [] (all), "secrets", "sopsSecrets",
+  "secretProviderClasses", "protect": "prod"}`.
+- Uses `kube` with the user's kubeconfig. Exec auth plugins are resolved to an absolute
+  path and get the PATH of the user's login shell, because desktop apps start with a
+  minimal PATH.
+- Hierarchy: `namespace › <Kind> <name> › [template ›] key`.
+- **Secret.** List responses carry every value, so they are parsed into types that
+  skip values (`serde::de::IgnoredAny`) and the response buffer is zeroized.
+  Annotations are read field by field: `kubectl.kubernetes.io/last-applied-configuration`
+  can hold a full copy of a Secret. Helm release records, service-account and bootstrap
+  tokens are not listed. `reveal` reads one Secret and extracts one key with a
+  streaming visitor, so other values are not materialized.
+- **SopsSecret** (`isindir.github.com`, preferred version discovered). Keys and
+  encryption metadata come from the object; values stay `ENC[...]`. `reveal` decrypts
+  with the local `sops`, so it needs KMS access but no permission on the generated
+  Secrets. The SOPS MAC covers every value *in file order*, and the API server sorts
+  keys and adds metadata, so the original file layout is rebuilt
+  (`apiVersion, kind, metadata{name}, spec` with templates as
+  `name, type, labels, annotations, stringData, data`). If no layout matches the MAC,
+  the value is decrypted with `--ignore-mac`: each value is still authenticated by
+  AES-GCM with its key path as additional data.
+- **SecretProviderClass** with the `gke` or `gcp` provider: one entry per object in
+  `parameters.secrets`. `reveal` reads the referenced Secret Manager version with
+  Application Default Credentials. Secrets synced by a class (`secretObjects`) show the
+  class and the Secret Manager resource of each key as their origin.
+- **Protected namespaces.** Entries whose namespace (or context) contains the
+  `protect` text carry `confirm: true`. The Rust core shows a native confirmation
+  before revealing or copying them; the webview cannot skip it.
+- Not supported yet: other CSI providers (Azure, Vault, AWS), External Secrets
+  Operator, Sealed Secrets, and regional Secret Manager references.
+
 ## Local store
 
 `<app data>/store.ttse` holds `MAGIC | nonce(24) | XChaCha20-Poly1305(JSON)`. The
@@ -99,6 +132,8 @@ silently. The user decides whether to remove them.
 2. **Connector SDK (done):** GCP Secret Manager connector, async trait, connector
    cache, and a settings form per connector type. Next: Vault, Azure Key Vault and AWS
    Secrets Manager, plus version history for cloud secrets.
+   - Kubernetes connector (done): Secrets, SopsSecrets and SecretProviderClass
+     references, with protected namespaces.
 3. **Hardening:**
    - Touch ID / Windows Hello to unlock.
    - Clipboard "concealed" flags so clipboard managers skip the value.

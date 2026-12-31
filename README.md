@@ -3,8 +3,8 @@
 [![CI](https://github.com/Trascendtech/secret-explorer/actions/workflows/ci.yml/badge.svg)](https://github.com/Trascendtech/secret-explorer/actions/workflows/ci.yml)
 
 A desktop app to browse and use secrets from many backends in one place. It supports
-[SOPS](https://github.com/getsops/sops)-encrypted files in your git repositories and
-[GCP Secret Manager](https://cloud.google.com/secret-manager).
+[SOPS](https://github.com/getsops/sops)-encrypted files in your git repositories,
+[GCP Secret Manager](https://cloud.google.com/secret-manager) and Kubernetes clusters.
 
 - **Explore SOPS files without decrypting them.** SOPS keeps keys in plaintext, so the
   whole tree (repo › folders › file › keys) is listed with no KMS calls. Values are
@@ -12,6 +12,14 @@ A desktop app to browse and use secrets from many backends in one place. It supp
   embedded as string values (for example inside Helm values) are found too.
 - **Browse GCP Secret Manager** by project, optionally grouped by a label such as `env`.
   It reads the `latest` version on demand with your Application Default Credentials.
+- **Explore Kubernetes secrets that live only in the cluster.** Pick a kubeconfig context
+  and see, per namespace, its `Secret`s, the `SopsSecret`s of
+  [sops-secrets-operator](https://github.com/isindir/sops-secrets-operator) (decrypted
+  locally with `sops`) and the GCP Secret Manager references of `SecretProviderClass`
+  objects (Secrets Store CSI driver). Each Secret shows where it comes from: the
+  SopsSecret or SecretProviderClass that generates it, and the Argo CD app or Helm
+  release that manages it. Namespaces you mark as protected (default: names containing
+  `prod`) ask for a native confirmation before revealing or copying.
 - **Two views of the same secrets.** *By source* mirrors where secrets live. *My
   organization* is your own layer of folders, favorites, aliases and tags. It only
   references secrets, and never changes the sources.
@@ -32,6 +40,11 @@ Built with [Tauri 2](https://tauri.app) (Rust core and a React UI).
   own login. For GCP (KMS for SOPS, and Secret Manager), run
   `gcloud auth application-default login`. Listing Secret Manager needs
   `roles/secretmanager.viewer` and revealing needs `roles/secretmanager.secretAccessor`.
+- For Kubernetes, a kubeconfig (`$KUBECONFIG` or `~/.kube/config`) and its auth plugin
+  (for GKE, `gke-gcloud-auth-plugin`). The plugin is found through your login shell's
+  `PATH`. Listing needs `list` on the chosen objects; revealing a `Secret` needs `get`.
+  SopsSecrets only need KMS decrypt access, and SecretProviderClass references only need
+  Secret Manager access.
 
 ## Development
 

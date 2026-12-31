@@ -18,7 +18,7 @@ const ICON: Record<TreeNode["kind"], string> = {
   secret: "•",
 };
 
-const CONNECTOR_ICON: Record<string, string> = { sops: "◆", "gcp-secret-manager": "☁" };
+const CONNECTOR_ICON: Record<string, string> = { sops: "◆", "gcp-secret-manager": "☁", kubernetes: "⎈" };
 
 export function SourceTree(props: Props) {
   return (
@@ -51,6 +51,7 @@ function Node({ node, depth, ...p }: Props & { node: TreeNode; depth: number }) 
         </span>
         <span className="label">{alias ? `${alias}` : node.label}</span>
         {alias && <span className="muted"> ({node.label})</span>}
+        {node.entry?.confirm && <span className="lock-badge" title="protected">🔒</span>}
         {fav && <span className="star">★</span>}
         {!isLeaf && <span className="count">{node.count}</span>}
       </button>

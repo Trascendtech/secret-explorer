@@ -44,6 +44,14 @@
   (for example `secretmanager.viewer` vs `secretAccessor`). Someone who can only list
   sees the tree but cannot reveal values.
 - **Read-only.** No connector writes to its source in this version.
+- **Kubernetes listings drop values while parsing.** Listing Secrets returns their
+  values, so the response is parsed into types that skip them and the buffer is zeroized.
+  Only selected annotations are read, because `last-applied-configuration` can hold a
+  copy of a Secret's data. Helm release records and cluster tokens are never listed.
+- **Protected namespaces need a native confirmation.** The dialog is shown by the Rust
+  core for entries the connector marked, so a compromised webview cannot reveal them
+  silently. The UI only supplies the localized question; the secret's path is always
+  added by the core.
 
 ## Out of scope / known limits
 
@@ -58,6 +66,13 @@
   when you do not need to see the value.
 - **`sops` stderr** is shown in error messages, truncated. sops does not print
   plaintext on errors.
+- **SopsSecrets read from a cluster may be decrypted without the MAC.** The API server
+  reorders fields, so the document-wide SOPS MAC often cannot be checked. Each value
+  is still authenticated (AES-GCM with its key path as additional data), so a value
+  cannot be forged or moved between keys, but a removed or added value would go
+  unnoticed. The object comes over the authenticated API server connection.
+- **Exec auth plugins** from the kubeconfig run as the user, as they do with `kubectl`.
+  The app resolves them through the login shell's PATH.
 - **Cloud SDK buffers.** The payload returned by the Secret Manager client lives
   briefly in a buffer that we cannot zero. It is copied into a `Zeroizing` string and
   then dropped.

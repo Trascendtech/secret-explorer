@@ -7,7 +7,12 @@ export interface Settings {
   autoLockMinutes: number;
 }
 
-export type ConnectorKind = "sops" | "gcp-secret-manager";
+export type ConnectorKind = "sops" | "gcp-secret-manager" | "kubernetes";
+
+export interface KubeContexts {
+  contexts: string[];
+  current: string | null;
+}
 
 export interface ConnectorConfig {
   id: string;
@@ -46,6 +51,8 @@ export interface SecretEntry {
   sourcePath: string[];
   keyPath: string[];
   meta: Record<string, string>;
+  /** Reveal and copy ask for a native confirmation (enforced by the core). */
+  confirm?: boolean;
 }
 
 export interface ConnectorIssue {
@@ -69,9 +76,15 @@ export const api = {
   saveOrganization: (organization: Organization) =>
     invoke<void>("save_organization", { organization }),
   scanAll: () => invoke<ScanResponse>("scan_all"),
-  revealSecret: (id: string) => invoke<string>("reveal_secret", { id }),
-  copySecret: (id: string) => invoke<number>("copy_secret", { id }),
+  revealSecret: (id: string, prompt?: string) => invoke<string>("reveal_secret", { id, prompt: prompt ?? null }),
+  copySecret: (id: string, prompt?: string) => invoke<number>("copy_secret", { id, prompt: prompt ?? null }),
+  listKubeContexts: () => invoke<KubeContexts>("list_kube_contexts"),
 };
+
+/** The user dismissed a confirmation: nothing to report. */
+export function isCancelled(e: unknown): boolean {
+  return e === "cancelled";
+}
 
 export function errorMessage(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);

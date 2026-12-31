@@ -11,6 +11,7 @@
 //! [`prepare`] (validate new-source settings) and one in [`build`].
 
 pub mod gcp_secret_manager;
+pub mod kubernetes;
 pub mod sops;
 
 use std::collections::BTreeMap;
@@ -50,6 +51,10 @@ pub struct SecretEntry {
     pub key_path: Vec<String>,
     /// Display-only metadata (encryption backend, last modified...).
     pub meta: BTreeMap<String, String>,
+    /// Reveal and copy need a native confirmation (e.g. production namespaces).
+    /// Enforced in Rust, not by the webview.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
     /// Backend locator. Stays in the Rust process: the UI only ever sends ids.
     #[serde(skip)]
     pub locator: serde_json::Value,
@@ -75,6 +80,7 @@ pub fn prepare(kind: &str, settings: serde_json::Value) -> Result<(String, serde
     match kind {
         sops::KIND => sops::prepare(settings),
         gcp_secret_manager::KIND => gcp_secret_manager::prepare(settings),
+        kubernetes::KIND => kubernetes::prepare(settings),
         other => Err(AppError::msg(format!("Unknown connector type: {other}"))),
     }
 }
@@ -86,6 +92,9 @@ pub async fn build(config: &ConnectorConfig, settings: &Settings) -> Result<Arc<
         )?)),
         gcp_secret_manager::KIND => Ok(Arc::new(
             gcp_secret_manager::GcpSecretManagerConnector::from_config(config).await?,
+        )),
+        kubernetes::KIND => Ok(Arc::new(
+            kubernetes::KubernetesConnector::from_config(config, settings).await?,
         )),
         other => Err(AppError::msg(format!("Unknown connector type: {other}"))),
     }
