@@ -1,5 +1,7 @@
 # Secret Explorer
 
+[![CI](https://github.com/Trascendtech/secret-explorer/actions/workflows/ci.yml/badge.svg)](https://github.com/Trascendtech/secret-explorer/actions/workflows/ci.yml)
+
 A desktop app to browse and use secrets from many backends in one place. It supports
 [SOPS](https://github.com/getsops/sops)-encrypted files in your git repositories and
 [GCP Secret Manager](https://cloud.google.com/secret-manager).
