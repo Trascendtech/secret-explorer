@@ -1,0 +1,76 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface Settings {
+  sopsBinary: string;
+  clipboardClearSecs: number;
+  revealHideSecs: number;
+  autoLockMinutes: number;
+}
+
+export interface ConnectorConfig {
+  id: string;
+  kind: string;
+  name: string;
+  settings: Record<string, unknown>;
+}
+
+export interface Folder {
+  id: string;
+  name: string;
+  parent: string | null;
+  items: string[];
+}
+
+export interface Organization {
+  folders: Folder[];
+  favorites: string[];
+  tags: Record<string, string[]>;
+  aliases: Record<string, string>;
+}
+
+export interface PublicState {
+  initError: string | null;
+  settings: Settings;
+  connectors: ConnectorConfig[];
+  organization: Organization;
+  sopsBinary: string | null;
+  version: string;
+}
+
+export interface SecretEntry {
+  id: string;
+  connectorId: string;
+  connectorKind: string;
+  sourcePath: string[];
+  keyPath: string[];
+  meta: Record<string, string>;
+}
+
+export interface ConnectorIssue {
+  connectorId: string;
+  message: string;
+}
+
+export interface ScanResponse {
+  entries: SecretEntry[];
+  errors: ConnectorIssue[];
+  warnings: ConnectorIssue[];
+}
+
+export const api = {
+  getState: () => invoke<PublicState>("get_state"),
+  addSopsSource: (root: string, name?: string) =>
+    invoke<ConnectorConfig>("add_sops_source", { root, name: name ?? null }),
+  removeConnector: (id: string) => invoke<void>("remove_connector", { id }),
+  renameConnector: (id: string, name: string) => invoke<void>("rename_connector", { id, name }),
+  updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),
+  saveOrganization: (organization: Organization) =>
+    invoke<void>("save_organization", { organization }),
+  scanAll: () => invoke<ScanResponse>("scan_all"),
+  revealSecret: (id: string) => invoke<string>("reveal_secret", { id }),
+  copySecret: (id: string) => invoke<number>("copy_secret", { id }),
+};
+
+export function errorMessage(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+}

@@ -1,0 +1,199 @@
+import { useEffect, useState } from "react";
+import { api, errorMessage, type ConnectorConfig, type Organization, type SecretEntry, type Settings } from "../api";
+import { displayName } from "../tree";
+import { t } from "../i18n";
+
+interface Props {
+  entry: SecretEntry;
+  connectors: ConnectorConfig[];
+  organization: Organization;
+  settings: Settings;
+  onOrganizationChange: (org: Organization) => void;
+  onError: (msg: string) => void;
+  onInfo: (msg: string) => void;
+}
+
+export function DetailPanel({ entry, connectors, organization: org, settings, ...p }: Props) {
+  const [value, setValue] = useState<string | null>(null);
+  const [left, setLeft] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [tagsDraft, setTagsDraft] = useState("");
+
+  // Never keep a revealed value when the selection changes.
+  useEffect(() => {
+    setValue(null);
+    setTagsDraft((org.tags[entry.id] ?? []).join(", "));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entry.id]);
+
+  useEffect(() => {
+    if (value === null) return;
+    if (left <= 0) {
+      setValue(null);
+      return;
+    }
+    const h = setTimeout(() => setLeft((s) => s - 1), 1000);
+    return () => clearTimeout(h);
+  }, [value, left]);
+
+  const reveal = async () => {
+    setBusy(true);
+    try {
+      setValue(await api.revealSecret(entry.id));
+      setLeft(settings.revealHideSecs || 20);
+    } catch (e) {
+      p.onError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    setBusy(true);
+    try {
+      const secs = await api.copySecret(entry.id);
+      p.onInfo(t("copied", { s: secs }));
+    } catch (e) {
+      p.onError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const update = (fn: (o: Organization) => Organization) => p.onOrganizationChange(fn(structuredClone(org)));
+  const isFav = org.favorites.includes(entry.id);
+  const connector = connectors.find((c) => c.id === entry.connectorId);
+
+  return (
+    <div className="detail">
+      <h2>{displayName(entry, org)}</h2>
+      <p className="breadcrumb">
+        {[connector?.name ?? entry.connectorId, ...entry.sourcePath, ...entry.keyPath].map((s, i) => (
+          <span key={i}>{s}</span>
+        ))}
+      </p>
+
+      <div className="value-box">
+        <code className={value === null ? "masked" : "revealed"}>{value ?? "••••••••••••"}</code>
+        <div className="value-actions">
+          {value === null ? (
+            <button onClick={reveal} disabled={busy}>
+              {t("reveal")}
+            </button>
+          ) : (
+            <button onClick={() => setValue(null)}>{t("hide")}</button>
+          )}
+          <button className="primary" onClick={copy} disabled={busy}>
+            {t("copy")}
+          </button>
+        </div>
+        {value !== null && <p className="muted small">{t("hidesIn", { s: left })}</p>}
+      </div>
+
+      <dl className="meta">
+        <dt>{t("file")}</dt>
+        <dd>{entry.meta.file}</dd>
+        <dt>{t("format")}</dt>
+        <dd>{entry.meta.format}</dd>
+        {entry.meta.encryption && (
+          <>
+            <dt>{t("encryption")}</dt>
+            <dd className="pre">{entry.meta.encryption}</dd>
+          </>
+        )}
+        {entry.meta.lastModified && (
+          <>
+            <dt>{t("lastModified")}</dt>
+            <dd>{new Date(entry.meta.lastModified).toLocaleString()}</dd>
+          </>
+        )}
+      </dl>
+
+      <h3>{t("organize")}</h3>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={isFav}
+          onChange={() =>
+            update((o) => {
+              o.favorites = isFav ? o.favorites.filter((f) => f !== entry.id) : [...o.favorites, entry.id];
+              return o;
+            })
+          }
+        />
+        ★ {t("favorite")}
+      </label>
+
+      <label className="field">
+        <span>{t("alias")}</span>
+        <input
+          defaultValue={org.aliases[entry.id] ?? ""}
+          key={"alias" + entry.id}
+          placeholder={t("aliasPlaceholder")}
+          onBlur={(ev) =>
+            update((o) => {
+              const v = ev.target.value.trim();
+              if (v) o.aliases[entry.id] = v;
+              else delete o.aliases[entry.id];
+              return o;
+            })
+          }
+        />
+      </label>
+
+      <label className="field">
+        <span>{t("tags")}</span>
+        <input
+          value={tagsDraft}
+          placeholder={t("tagsPlaceholder")}
+          onChange={(ev) => setTagsDraft(ev.target.value)}
+          onBlur={() =>
+            update((o) => {
+              const tags = [...new Set(tagsDraft.split(",").map((s) => s.trim()).filter(Boolean))];
+              if (tags.length) o.tags[entry.id] = tags;
+              else delete o.tags[entry.id];
+              return o;
+            })
+          }
+        />
+      </label>
+
+      {org.folders.length > 0 && (
+        <fieldset className="folders">
+          <legend>{t("folders")}</legend>
+          {org.folders.map((f) => {
+            const inFolder = f.items.includes(entry.id);
+            return (
+              <label key={f.id} className="check">
+                <input
+                  type="checkbox"
+                  checked={inFolder}
+                  onChange={() =>
+                    update((o) => {
+                      const target = o.folders.find((x) => x.id === f.id)!;
+                      target.items = inFolder
+                        ? target.items.filter((i) => i !== entry.id)
+                        : [...target.items, entry.id];
+                      return o;
+                    })
+                  }
+                />
+                {folderPath(org, f.id)}
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
+    </div>
+  );
+}
+
+function folderPath(org: Organization, id: string): string {
+  const parts: string[] = [];
+  let cur = org.folders.find((f) => f.id === id);
+  while (cur) {
+    parts.unshift(cur.name);
+    cur = cur.parent ? org.folders.find((f) => f.id === cur!.parent) : undefined;
+  }
+  return parts.join(" / ");
+}
