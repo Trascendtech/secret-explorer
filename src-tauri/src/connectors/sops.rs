@@ -14,6 +14,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use walkdir::{DirEntry, WalkDir};
@@ -26,7 +27,13 @@ use crate::store::Settings;
 pub const KIND: &str = "sops";
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const SKIP_DIRS: &[&str] = &[
-    "node_modules", "target", "dist", "build", "vendor", "venv", "__pycache__",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "vendor",
+    "venv",
+    "__pycache__",
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -57,10 +64,27 @@ struct SopsSettings {
     root: String,
 }
 
+#[derive(Clone)]
 pub struct SopsConnector {
     config: ConnectorConfig,
     root: PathBuf,
     sops_bin: Option<PathBuf>,
+}
+
+/// Validates a new SOPS source: `{"root": "<folder>"}`.
+pub fn prepare(settings: Value) -> Result<(String, Value)> {
+    let s: SopsSettings =
+        serde_json::from_value(settings).map_err(|_| AppError::msg("Choose a folder"))?;
+    let root =
+        fs::canonicalize(&s.root).map_err(|_| AppError::msg("That folder does not exist"))?;
+    if !root.is_dir() {
+        return Err(AppError::msg("Choose a folder, not a file"));
+    }
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| root.display().to_string());
+    Ok((name, json!({ "root": root.display().to_string() })))
 }
 
 impl SopsConnector {
@@ -75,12 +99,30 @@ impl SopsConnector {
     }
 }
 
+#[async_trait]
 impl Connector for SopsConnector {
     fn config(&self) -> &ConnectorConfig {
         &self.config
     }
 
-    fn scan(&self) -> Result<ScanResult> {
+    // Walking folders and running `sops` block, so they run off the async runtime.
+    async fn scan(&self) -> Result<ScanResult> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.scan_blocking())
+            .await
+            .map_err(|e| AppError::msg(e.to_string()))?
+    }
+
+    async fn reveal(&self, entry: &SecretEntry) -> Result<Zeroizing<String>> {
+        let (this, entry) = (self.clone(), entry.clone());
+        tokio::task::spawn_blocking(move || this.reveal_blocking(&entry))
+            .await
+            .map_err(|e| AppError::msg(e.to_string()))?
+    }
+}
+
+impl SopsConnector {
+    fn scan_blocking(&self) -> Result<ScanResult> {
         if !self.root.is_dir() {
             return Err(AppError::msg(format!(
                 "Folder not found: {}",
@@ -97,11 +139,19 @@ impl Connector for SopsConnector {
                 continue;
             }
             let path = item.path();
-            let Some(format) = Format::from_path(path) else { continue };
-            if item.metadata().map(|m| m.len() > MAX_FILE_BYTES).unwrap_or(true) {
+            let Some(format) = Format::from_path(path) else {
+                continue;
+            };
+            if item
+                .metadata()
+                .map(|m| m.len() > MAX_FILE_BYTES)
+                .unwrap_or(true)
+            {
                 continue;
             }
-            let Ok(content) = fs::read_to_string(path) else { continue };
+            let Ok(content) = fs::read_to_string(path) else {
+                continue;
+            };
             if !content.contains("ENC[AES256_GCM") {
                 continue;
             }
@@ -109,8 +159,7 @@ impl Connector for SopsConnector {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             match parse_sops(&content, format) {
                 Ok(docs) => {
-                    let source_path: Vec<String> =
-                        rel_str.split('/').map(str::to_string).collect();
+                    let source_path: Vec<String> = rel_str.split('/').map(str::to_string).collect();
                     for doc in docs {
                         let mut meta = doc.meta.clone();
                         meta.insert("file".into(), rel_str.clone());
@@ -161,9 +210,11 @@ impl Connector for SopsConnector {
         Ok(result)
     }
 
-    fn reveal(&self, entry: &SecretEntry) -> Result<Zeroizing<String>> {
+    fn reveal_blocking(&self, entry: &SecretEntry) -> Result<Zeroizing<String>> {
         let bin = self.sops_bin.as_ref().ok_or_else(|| {
-            AppError::msg("The sops binary was not found. Install sops or set its path in Settings.")
+            AppError::msg(
+                "The sops binary was not found. Install sops or set its path in Settings.",
+            )
         })?;
         let rel = entry.locator["file"]
             .as_str()
@@ -177,7 +228,10 @@ impl Connector for SopsConnector {
         let expr: String = key_path.iter().map(KeySeg::extract).collect();
 
         let mut cmd = Command::new(bin);
-        cmd.arg("--decrypt").arg("--extract").arg(&expr).current_dir(&self.root);
+        cmd.arg("--decrypt")
+            .arg("--extract")
+            .arg(&expr)
+            .current_dir(&self.root);
         // An embedded document is copied, still encrypted, to a private temp
         // file; it is deleted when `_tmp` drops at the end of this function.
         let _tmp;
@@ -189,22 +243,28 @@ impl Connector for SopsConnector {
             let doc = parse_tree(&content, format).map_err(AppError::msg)?;
             let inner = get_path(&doc, &embedded)
                 .and_then(Value::as_str)
-                .ok_or_else(|| AppError::msg("The embedded SOPS document moved. Refresh and try again."))?;
+                .ok_or_else(|| {
+                    AppError::msg("The embedded SOPS document moved. Refresh and try again.")
+                })?;
             let mut tmp = tempfile::Builder::new()
                 .prefix("secret-explorer-")
                 .suffix(".yaml")
                 .tempfile()?;
             tmp.write_all(inner.as_bytes())?;
             tmp.flush()?;
-            cmd.arg("--input-type").arg("yaml").arg("--output-type").arg("yaml").arg(tmp.path());
+            cmd.arg("--input-type")
+                .arg("yaml")
+                .arg("--output-type")
+                .arg("yaml")
+                .arg(tmp.path());
             _tmp = tmp;
         }
         let output = cmd.output()?;
         let stdout = Zeroizing::new(output.stdout);
         if !output.status.success() {
-            return Err(AppError::msg(friendly_sops_error(&String::from_utf8_lossy(
-                &output.stderr,
-            ))));
+            return Err(AppError::msg(friendly_sops_error(
+                &String::from_utf8_lossy(&output.stderr),
+            )));
         }
         let mut value = Zeroizing::new(
             String::from_utf8(stdout.to_vec())
@@ -299,7 +359,11 @@ fn sops_doc(obj: &serde_json::Map<String, Value>, embedded: Vec<KeySeg>) -> Opti
             collect_leaves(v, &mut vec![KeySeg::Key(k.clone())], &mut leaves);
         }
     }
-    Some(ParsedDoc { embedded, leaves, meta: sops_meta(sops) })
+    Some(ParsedDoc {
+        embedded,
+        leaves,
+        meta: sops_meta(sops),
+    })
 }
 
 /// Finds string values that are themselves SOPS documents.
@@ -320,10 +384,10 @@ fn find_embedded(v: &Value, path: &mut Vec<KeySeg>, out: &mut Vec<ParsedDoc>) {
             }
         }
         Value::String(s) if s.contains("ENC[AES256_GCM") && s.contains("sops") => {
-            if let Ok(Value::Object(inner)) = serde_yaml::from_str::<Value>(s) {
-                if let Some(doc) = sops_doc(&inner, path.clone()) {
-                    out.push(doc);
-                }
+            if let Ok(Value::Object(inner)) = serde_yaml::from_str::<Value>(s)
+                && let Some(doc) = sops_doc(&inner, path.clone())
+            {
+                out.push(doc);
             }
         }
         _ => {}
@@ -338,7 +402,10 @@ fn get_path<'a>(v: &'a Value, path: &[KeySeg]) -> Option<&'a Value> {
 }
 
 fn display_path(path: &[KeySeg]) -> String {
-    path.iter().map(KeySeg::display).collect::<Vec<_>>().join(".")
+    path.iter()
+        .map(KeySeg::display)
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn parse_sops(content: &str, format: Format) -> std::result::Result<Vec<ParsedDoc>, String> {
@@ -362,15 +429,24 @@ fn parse_sops(content: &str, format: Format) -> std::result::Result<Vec<ParsedDo
             let mut backends = Vec::new();
             let mut is_sops = false;
             for line in content.lines() {
-                let Some((k, v)) = line.split_once('=') else { continue };
+                let Some((k, v)) = line.split_once('=') else {
+                    continue;
+                };
                 let (k, v) = (k.trim(), v.trim());
                 if let Some(mk) = k.strip_prefix("sops_") {
                     is_sops = true;
                     if mk == "lastmodified" {
                         meta.insert("lastModified".into(), v.to_string());
-                    } else if ["resource_id", "recipient", "vault_url", "arn", "fp", "vault_address"]
-                        .iter()
-                        .any(|s| mk.ends_with(s))
+                    } else if [
+                        "resource_id",
+                        "recipient",
+                        "vault_url",
+                        "arn",
+                        "fp",
+                        "vault_address",
+                    ]
+                    .iter()
+                    .any(|s| mk.ends_with(s))
                     {
                         backends.push(v.to_string());
                     }
@@ -384,7 +460,11 @@ fn parse_sops(content: &str, format: Format) -> std::result::Result<Vec<ParsedDo
             if !backends.is_empty() {
                 meta.insert("encryption".into(), backends.join("\n"));
             }
-            Ok(vec![ParsedDoc { embedded: Vec::new(), leaves, meta }])
+            Ok(vec![ParsedDoc {
+                embedded: Vec::new(),
+                leaves,
+                meta,
+            }])
         }
     }
 }
@@ -435,7 +515,11 @@ fn collect_backends(v: &Value, out: &mut Vec<String>) {
         ("gcp_kms", "GCP KMS", &["resource_id"]),
         ("kms", "AWS KMS", &["arn"]),
         ("azure_kv", "Azure Key Vault", &["vault_url", "name"]),
-        ("hc_vault", "Vault", &["vault_address", "engine_path", "key_name"]),
+        (
+            "hc_vault",
+            "Vault",
+            &["vault_address", "engine_path", "key_name"],
+        ),
         ("age", "age", &["recipient"]),
         ("pgp", "PGP", &["fp"]),
     ];
@@ -456,10 +540,15 @@ fn collect_backends(v: &Value, out: &mut Vec<String>) {
 
 fn friendly_sops_error(stderr: &str) -> String {
     let s = stderr.to_lowercase();
-    if s.contains("could not find default credentials") || s.contains("application default credentials") {
-        "No cloud credentials found. Run `gcloud auth application-default login` and try again.".into()
-    } else if s.contains("permissiondenied") || s.contains("permission denied") || s.contains("403") {
-        "Access denied by the key service (KMS). Check that your account can decrypt with that key.".into()
+    if s.contains("could not find default credentials")
+        || s.contains("application default credentials")
+    {
+        "No cloud credentials found. Run `gcloud auth application-default login` and try again."
+            .into()
+    } else if s.contains("permissiondenied") || s.contains("permission denied") || s.contains("403")
+    {
+        "Access denied by the key service (KMS). Check that your account can decrypt with that key."
+            .into()
     } else if s.contains("invalid_grant") || s.contains("reauth") {
         "Your cloud session expired. Run `gcloud auth application-default login` again.".into()
     } else {
@@ -520,7 +609,10 @@ sops:
         assert_eq!(
             p.leaves,
             vec![
-                vec![KeySeg::Key("stringData".into()), KeySeg::Key("DB_PASSWORD".into())],
+                vec![
+                    KeySeg::Key("stringData".into()),
+                    KeySeg::Key("DB_PASSWORD".into())
+                ],
                 vec![
                     KeySeg::Key("stringData".into()),
                     KeySeg::Key("nested".into()),
@@ -544,7 +636,13 @@ sops:
         assert_eq!(display_path(&docs[0].embedded), "secrets.tenantSopsSecret");
         assert_eq!(docs[0].leaves.len(), 2);
         let tree = parse_tree(&outer, Format::Yaml).unwrap();
-        assert!(get_path(&tree, &docs[0].embedded).unwrap().as_str().unwrap().contains("sops:"));
+        assert!(
+            get_path(&tree, &docs[0].embedded)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("sops:")
+        );
     }
 
     #[test]
@@ -575,16 +673,27 @@ sops:
             settings: json!({ "root": root }),
         };
         let c = SopsConnector::from_config(&cfg, &Settings::default()).unwrap();
-        let r = c.scan().unwrap();
-        let files: std::collections::BTreeSet<_> = r.entries.iter().map(|e| e.meta["file"].clone()).collect();
-        println!("files={} secrets={} warnings={}", files.len(), r.entries.len(), r.warnings.len());
+        let r = c.scan_blocking().unwrap();
+        let files: std::collections::BTreeSet<_> =
+            r.entries.iter().map(|e| e.meta["file"].clone()).collect();
+        println!(
+            "files={} secrets={} warnings={}",
+            files.len(),
+            r.entries.len(),
+            r.warnings.len()
+        );
         for w in &r.warnings {
             println!("warning: {w}");
         }
         let embedded = r.entries.iter().find(|e| e.meta.contains_key("embeddedIn"));
         for e in r.entries.first().into_iter().chain(embedded) {
-            println!("first: {} / {:?} / {}", e.meta["file"], e.key_path, e.meta.get("encryption").cloned().unwrap_or_default());
-            match c.reveal(e) {
+            println!(
+                "first: {} / {:?} / {}",
+                e.meta["file"],
+                e.key_path,
+                e.meta.get("encryption").cloned().unwrap_or_default()
+            );
+            match c.reveal_blocking(e) {
                 Ok(v) => println!("reveal ok, length={}", v.len()),
                 Err(err) => println!("reveal error: {err}"),
             }

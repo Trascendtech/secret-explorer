@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, type ConnectorIssue, type PublicState, type Settings } from "../api";
+import {
+  api,
+  errorMessage,
+  type ConnectorConfig,
+  type ConnectorIssue,
+  type PublicState,
+  type Settings,
+} from "../api";
 import { t } from "../i18n";
 
 interface Props {
@@ -13,13 +20,17 @@ interface Props {
 
 export function SettingsDialog({ state, errors, onClose, onChanged, onError }: Props) {
   const [s, setS] = useState<Settings>(state.settings);
+  const [gcp, setGcp] = useState<{ project: string; label: string } | null>(null);
 
-  const run = async (fn: () => Promise<unknown>) => {
+  /** Runs an action, reports errors, and resolves to whether it succeeded. */
+  const run = async (fn: () => Promise<unknown>): Promise<boolean> => {
     try {
       await fn();
       onChanged();
+      return true;
     } catch (e) {
       onError(errorMessage(e));
+      return false;
     }
   };
 
@@ -60,9 +71,7 @@ export function SettingsDialog({ state, errors, onClose, onChanged, onError }: P
                         run(() => api.renameConnector(c.id, e.target.value.trim()))
                       }
                     />
-                    <div className="muted small">
-                      {c.kind.toUpperCase()} · {String(c.settings.root ?? "")}
-                    </div>
+                    <div className="muted small">{describe(c)}</div>
                     {err && <div className="error small">{err.message}</div>}
                   </div>
                   <button
@@ -77,15 +86,62 @@ export function SettingsDialog({ state, errors, onClose, onChanged, onError }: P
               );
             })}
           </ul>
-          <button
-            className="primary"
-            onClick={async () => {
-              const dir = await open({ directory: true, multiple: false });
-              if (typeof dir === "string") run(() => api.addSopsSource(dir));
-            }}
-          >
-            + {t("addSopsFolder")}
-          </button>
+          {gcp ? (
+            <form
+              className="add-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                run(() =>
+                  api.addConnector("gcp-secret-manager", {
+                    project: gcp.project,
+                    groupByLabel: gcp.label || null,
+                  }),
+                ).then((ok) => ok && setGcp(null));
+              }}
+            >
+              <label className="field">
+                <span>{t("gcpProject")}</span>
+                <input
+                  autoFocus
+                  required
+                  value={gcp.project}
+                  placeholder="my-project-123"
+                  onChange={(e) => setGcp({ ...gcp, project: e.target.value })}
+                />
+              </label>
+              <label className="field">
+                <span>{t("gcpGroupByLabel")}</span>
+                <input
+                  value={gcp.label}
+                  placeholder="env"
+                  onChange={(e) => setGcp({ ...gcp, label: e.target.value })}
+                />
+                <small className="muted">{t("gcpGroupHint")}</small>
+              </label>
+              <p className="muted small">{t("gcpAuthHint")}</p>
+              <div className="row-buttons">
+                <button type="button" onClick={() => setGcp(null)}>
+                  {t("cancel")}
+                </button>
+                <button type="submit" className="primary">
+                  {t("add")}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="row-buttons">
+              <button
+                className="primary"
+                onClick={async () => {
+                  const dir = await open({ directory: true, multiple: false });
+                  if (typeof dir === "string") run(() => api.addConnector("sops", { root: dir }));
+                }}
+              >
+                + {t("addSopsFolder")}
+              </button>
+              <button onClick={() => setGcp({ project: "", label: "" })}>☁ {t("addGcpProject")}</button>
+            </div>
+          )}
         </section>
 
         <section className="grid">
@@ -116,11 +172,19 @@ export function SettingsDialog({ state, errors, onClose, onChanged, onError }: P
 
         <footer>
           <span className="muted small">v{state.version}</span>
-          <button className="primary" onClick={() => run(() => api.updateSettings(s)).then(onClose)}>
+          <button className="primary" onClick={() => run(() => api.updateSettings(s)).then((ok) => ok && onClose())}>
             {t("save")}
           </button>
         </footer>
       </div>
     </div>
   );
+}
+
+function describe(c: ConnectorConfig): string {
+  if (c.kind === "gcp-secret-manager") {
+    const label = c.settings.groupByLabel ? ` · ${t("labels")}: ${String(c.settings.groupByLabel)}` : "";
+    return `${t("kindGcp")} · ${String(c.settings.project ?? "")}${label}`;
+  }
+  return `${t("kindSops")} · ${String(c.settings.root ?? "")}`;
 }

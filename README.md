@@ -1,11 +1,15 @@
 # Secret Explorer
 
-A desktop app to browse and use secrets from many backends in one place, starting
-with [SOPS](https://github.com/getsops/sops)-encrypted files in your git repositories.
+A desktop app to browse and use secrets from many backends in one place. It supports
+[SOPS](https://github.com/getsops/sops)-encrypted files in your git repositories and
+[GCP Secret Manager](https://cloud.google.com/secret-manager).
 
 - **Explore SOPS files without decrypting them.** SOPS keeps keys in plaintext, so the
   whole tree (repo › folders › file › keys) is listed with no KMS calls. Values are
-  decrypted one at a time, on demand, with your existing credentials.
+  decrypted one at a time, on demand, with your existing credentials. SOPS documents
+  embedded as string values (for example inside Helm values) are found too.
+- **Browse GCP Secret Manager** by project, optionally grouped by a label such as `env`.
+  It reads the `latest` version on demand with your Application Default Credentials.
 - **Two views of the same secrets.** *By source* mirrors where secrets live. *My
   organization* is your own layer of folders, favorites, aliases and tags. It only
   references secrets, and never changes the sources.
@@ -13,7 +17,7 @@ with [SOPS](https://github.com/getsops/sops)-encrypted files in your git reposit
   the value through the UI, the clipboard is wiped after 30 s, and the app locks
   itself after a period of inactivity.
 - **Built for more backends.** Every backend is a *connector* with the same two
-  operations (`scan`, `reveal`). Vault, Azure Key Vault and cloud secret managers are
+  operations (`scan`, `reveal`). Vault, Azure Key Vault and AWS Secrets Manager are
   on the roadmap.
 
 Built with [Tauri 2](https://tauri.app) (Rust core and a React UI).
@@ -22,8 +26,10 @@ Built with [Tauri 2](https://tauri.app) (Rust core and a React UI).
 
 - The `sops` binary (`brew install sops`). The app looks in `PATH`, `/opt/homebrew/bin` and
   `/usr/local/bin`, or you can set the path in *Settings*.
-- Credentials for whatever protects your files. For GCP KMS:
-  `gcloud auth application-default login`.
+- Credentials for each backend. Secret Explorer never stores them: it uses each platform's
+  own login. For GCP (KMS for SOPS, and Secret Manager), run
+  `gcloud auth application-default login`. Listing Secret Manager needs
+  `roles/secretmanager.viewer` and revealing needs `roles/secretmanager.secretAccessor`.
 
 ## Development
 

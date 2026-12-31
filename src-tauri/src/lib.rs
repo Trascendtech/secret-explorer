@@ -3,14 +3,14 @@ mod error;
 mod store;
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{Manager, State};
 use zeroize::Zeroizing;
 
-use connectors::{ConnectorConfig, SecretEntry};
+use connectors::{Connector, ConnectorConfig, SecretEntry};
 use error::{AppError, Result};
 use store::{EncryptedStore, Organization, Settings};
 
@@ -20,13 +20,44 @@ struct AppState {
     /// Secrets seen in the last scan. `reveal`/`copy` only accept these ids,
     /// so the webview can never ask a connector for something arbitrary.
     index: Mutex<HashMap<String, SecretEntry>>,
+    /// Built connectors, reused across calls (the GCP client keeps a connection
+    /// pool). Cleared whenever sources or settings change.
+    live: tokio::sync::Mutex<HashMap<String, Arc<dyn Connector>>>,
 }
 
 impl AppState {
+    async fn connector(&self, id: &str) -> Result<Arc<dyn Connector>> {
+        let mut live = self.live.lock().await;
+        if let Some(c) = live.get(id) {
+            return Ok(c.clone());
+        }
+        let (config, settings) = self.with_store(|s| {
+            let c = s
+                .data
+                .connectors
+                .iter()
+                .find(|c| c.id == id)
+                .cloned()
+                .ok_or_else(|| AppError::msg("The source of this secret was removed"))?;
+            Ok((c, s.data.settings.clone()))
+        })?;
+        let built = connectors::build(&config, &settings).await?;
+        live.insert(id.to_string(), built.clone());
+        Ok(built)
+    }
+
+    async fn invalidate(&self) {
+        self.live.lock().await.clear();
+    }
+
     fn with_store<T>(&self, f: impl FnOnce(&mut EncryptedStore) -> Result<T>) -> Result<T> {
         let mut guard = self.store.lock().unwrap();
         let store = guard.as_mut().ok_or_else(|| {
-            AppError::msg(self.init_error.clone().unwrap_or_else(|| "Store unavailable".into()))
+            AppError::msg(
+                self.init_error
+                    .clone()
+                    .unwrap_or_else(|| "Store unavailable".into()),
+            )
         })?;
         f(store)
     }
@@ -59,25 +90,20 @@ fn get_state(state: State<'_, AppState>) -> PublicState {
 }
 
 #[tauri::command]
-fn add_sops_source(
+fn add_connector(
     state: State<'_, AppState>,
-    root: String,
+    kind: String,
     name: Option<String>,
+    settings: serde_json::Value,
 ) -> Result<ConnectorConfig> {
-    let root = std::fs::canonicalize(&root)
-        .map_err(|_| AppError::msg("That folder does not exist"))?;
-    if !root.is_dir() {
-        return Err(AppError::msg("Choose a folder, not a file"));
-    }
-    let default_name = root
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| root.display().to_string());
+    let (default_name, settings) = connectors::prepare(&kind, settings)?;
     let config = ConnectorConfig {
         id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
-        kind: connectors::sops::KIND.into(),
-        name: name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name),
-        settings: serde_json::json!({ "root": root.display().to_string() }),
+        kind,
+        name: name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(default_name),
+        settings,
     };
     state.with_store(|s| {
         s.data.connectors.push(config.clone());
@@ -87,12 +113,17 @@ fn add_sops_source(
 }
 
 #[tauri::command]
-fn remove_connector(state: State<'_, AppState>, id: String) -> Result<()> {
+async fn remove_connector(state: State<'_, AppState>, id: String) -> Result<()> {
     state.with_store(|s| {
         s.data.connectors.retain(|c| c.id != id);
         s.save()
     })?;
-    state.index.lock().unwrap().retain(|_, e| e.connector_id != id);
+    state
+        .index
+        .lock()
+        .unwrap()
+        .retain(|_, e| e.connector_id != id);
+    state.invalidate().await;
     Ok(())
 }
 
@@ -107,11 +138,13 @@ fn rename_connector(state: State<'_, AppState>, id: String, name: String) -> Res
 }
 
 #[tauri::command]
-fn update_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
+async fn update_settings(state: State<'_, AppState>, settings: Settings) -> Result<()> {
     state.with_store(|s| {
         s.data.settings = settings;
         s.save()
-    })
+    })?;
+    state.invalidate().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -139,35 +172,49 @@ struct ScanResponse {
 
 #[tauri::command]
 async fn scan_all(state: State<'_, AppState>) -> Result<ScanResponse> {
-    let (configs, settings) =
-        state.with_store(|s| Ok((s.data.connectors.clone(), s.data.settings.clone())))?;
-    let results = tauri::async_runtime::spawn_blocking(move || {
-        configs
-            .iter()
-            .map(|c| {
-                let r = connectors::build(c, &settings).and_then(|conn| conn.scan());
-                (c.id.clone(), r)
-            })
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|e| AppError::msg(e.to_string()))?;
+    let ids: Vec<String> =
+        state.with_store(|s| Ok(s.data.connectors.iter().map(|c| c.id.clone()).collect()))?;
 
-    let mut resp = ScanResponse { entries: vec![], errors: vec![], warnings: vec![] };
-    for (connector_id, r) in results {
+    // Build (or reuse) every connector, then scan them all concurrently.
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut resp = ScanResponse {
+        entries: vec![],
+        errors: vec![],
+        warnings: vec![],
+    };
+    for id in ids {
+        match state.connector(&id).await {
+            Ok(conn) => {
+                tasks.spawn(async move { (id, conn.scan().await) });
+            }
+            Err(e) => resp.errors.push(ConnectorIssue {
+                connector_id: id,
+                message: e.to_string(),
+            }),
+        }
+    }
+    while let Some(joined) = tasks.join_next().await {
+        let (connector_id, r) = joined.map_err(|e| AppError::msg(e.to_string()))?;
         match r {
             Ok(scan) => {
                 resp.entries.extend(scan.entries);
-                resp.warnings.extend(scan.warnings.into_iter().map(|message| ConnectorIssue {
-                    connector_id: connector_id.clone(),
-                    message,
-                }));
+                resp.warnings
+                    .extend(scan.warnings.into_iter().map(|message| ConnectorIssue {
+                        connector_id: connector_id.clone(),
+                        message,
+                    }));
             }
-            Err(e) => resp.errors.push(ConnectorIssue { connector_id, message: e.to_string() }),
+            Err(e) => resp.errors.push(ConnectorIssue {
+                connector_id,
+                message: e.to_string(),
+            }),
         }
     }
-    *state.index.lock().unwrap() =
-        resp.entries.iter().map(|e| (e.id.clone(), e.clone())).collect();
+    *state.index.lock().unwrap() = resp
+        .entries
+        .iter()
+        .map(|e| (e.id.clone(), e.clone()))
+        .collect();
     Ok(resp)
 }
 
@@ -179,21 +226,11 @@ async fn reveal_inner(state: &State<'_, AppState>, id: &str) -> Result<Zeroizing
         .get(id)
         .cloned()
         .ok_or_else(|| AppError::msg("Unknown secret. Refresh and try again."))?;
-    let (config, settings) = state.with_store(|s| {
-        let c = s
-            .data
-            .connectors
-            .iter()
-            .find(|c| c.id == entry.connector_id)
-            .cloned()
-            .ok_or_else(|| AppError::msg("The source of this secret was removed"))?;
-        Ok((c, s.data.settings.clone()))
-    })?;
-    tauri::async_runtime::spawn_blocking(move || {
-        connectors::build(&config, &settings)?.reveal(&entry)
-    })
-    .await
-    .map_err(|e| AppError::msg(e.to_string()))?
+    state
+        .connector(&entry.connector_id)
+        .await?
+        .reveal(&entry)
+        .await
 }
 
 #[tauri::command]
@@ -249,12 +286,13 @@ pub fn run() {
                 store: Mutex::new(store),
                 init_error,
                 index: Mutex::new(HashMap::new()),
+                live: tokio::sync::Mutex::new(HashMap::new()),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
-            add_sops_source,
+            add_connector,
             remove_connector,
             rename_connector,
             update_settings,

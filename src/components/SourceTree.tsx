@@ -18,6 +18,8 @@ const ICON: Record<TreeNode["kind"], string> = {
   secret: "•",
 };
 
+const CONNECTOR_ICON: Record<string, string> = { sops: "◆", "gcp-secret-manager": "☁" };
+
 export function SourceTree(props: Props) {
   return (
     <ul className="tree" role="tree">
@@ -44,7 +46,9 @@ function Node({ node, depth, ...p }: Props & { node: TreeNode; depth: number }) 
         onClick={() => (isLeaf && id ? p.onSelect(id) : p.onToggle(node.key))}
       >
         {!isLeaf && <span className="chev">{open ? "▾" : "▸"}</span>}
-        <span className="icon">{ICON[node.kind]}</span>
+        <span className="icon">
+          {node.kind === "connector" ? (CONNECTOR_ICON[node.connectorKind ?? ""] ?? ICON.connector) : ICON[node.kind]}
+        </span>
         <span className="label">{alias ? `${alias}` : node.label}</span>
         {alias && <span className="muted"> ({node.label})</span>}
         {fav && <span className="star">★</span>}

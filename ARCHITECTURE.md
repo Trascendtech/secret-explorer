@@ -9,19 +9,22 @@
 │ commands (lib.rs)       - the IPC boundary; accepts ids from the last scan only │
 │ connectors/             - Connector trait + registry                             │
 │   sops.rs               - scan: parse files offline · reveal: `sops --extract`   │
+│   gcp_secret_manager.rs - scan: list secrets · reveal: access `latest` version   │
 │ store.rs                - encrypted local store (settings, sources, organization)│
 └────────────┬─────────────────────────────────┬──────────────────────────────────┘
              │                                 │
-     OS keychain (store key)         sops binary → KMS / age / PGP / Vault / Azure
+     OS keychain (store key)    sops binary → KMS / age / PGP / Vault / Azure
+                                Secret Manager API (official Rust client, ADC)
 ```
 
 ## Connector model
 
 ```rust
+#[async_trait]
 pub trait Connector: Send + Sync {
     fn config(&self) -> &ConnectorConfig;
-    fn scan(&self) -> Result<ScanResult>;                         // metadata only
-    fn reveal(&self, entry: &SecretEntry) -> Result<Zeroizing<String>>;
+    async fn scan(&self) -> Result<ScanResult>;                   // metadata only
+    async fn reveal(&self, entry: &SecretEntry) -> Result<Zeroizing<String>>;
 }
 ```
 
@@ -33,8 +36,19 @@ pub trait Connector: Send + Sync {
 - Connector instances are stored as `ConnectorConfig { id, kind, name, settings }`.
   `settings` is kind-specific and **must not hold credentials**: connectors use the
   platform's own auth (gcloud ADC, `VAULT_TOKEN`/agent, Azure CLI, AWS profiles...).
-- To add a backend, implement the trait in `connectors/<kind>.rs` and add one arm to
-  `connectors::build`. The UI already renders any `sourcePath`/`keyPath` hierarchy.
+- The trait is async because cloud SDKs are. Connectors that block (walking folders,
+  running `sops`) move that work to `spawn_blocking`.
+- Built connectors are cached per source and reused (the GCP client keeps a connection
+  pool). The cache is cleared when sources or settings change. `scan_all` scans every
+  source concurrently, and one failing source does not hide the others.
+- To add a backend:
+  1. Implement the trait in `connectors/<kind>.rs`.
+  2. Add `prepare` (validate the settings for a new source) and add one arm each in
+     `connectors::prepare` and `connectors::build`.
+  3. Add a form in `SettingsDialog.tsx`.
+
+  The UI already renders any `sourcePath`/`keyPath` hierarchy, and any metadata keys
+  listed in `META_FIELDS`.
 
 ### SOPS
 
@@ -45,7 +59,24 @@ pub trait Connector: Send + Sync {
   recipients...) and last-modified.
 - `reveal` runs `sops --decrypt --extract '["a"]["b"][0]' <file>` from the source
   root, after checking that the relative path cannot leave the root.
+- **Embedded documents.** When a file has no top-level `sops:` block, string values
+  that are themselves SOPS documents are found (for example a Helm value holding a
+  `SopsSecret`). To reveal one, the document is copied, still encrypted, to a private
+  temp file that is deleted right after.
 - Not supported yet: multi-document YAML, INI, and binary files.
+
+### GCP Secret Manager
+
+- Settings: `{"project": "<id>", "groupByLabel": "<label key>" | null}`.
+- Uses the official `google-cloud-secretmanager-v1` client with Application Default
+  Credentials.
+- `scan` lists the project's secrets. The hierarchy is
+  `project › [label value | "(unlabeled)"] › secret`. Metadata includes the resource
+  name, labels, creation time, CMEK key and next rotation.
+- `reveal` reads `<secret>/versions/latest`. Binary payloads are rejected with a clear
+  error.
+- Not supported yet: regional secrets (`locations/*`), choosing a version other than
+  `latest`, and listing across several projects from one source.
 
 ## Local store
 
@@ -65,8 +96,9 @@ silently. The user decides whether to remove them.
 
 1. **MVP (this release):** SOPS connector, both views, encrypted store, reveal and
    copy with auto-clear, idle lock.
-2. **Connector SDK:** a second connector (GCP Secret Manager or Vault) to validate the
-   abstraction; async trait; per-connector settings UI.
+2. **Connector SDK (done):** GCP Secret Manager connector, async trait, connector
+   cache, and a settings form per connector type. Next: Vault, Azure Key Vault and AWS
+   Secrets Manager, plus version history for cloud secrets.
 3. **Hardening:**
    - Touch ID / Windows Hello to unlock.
    - Clipboard "concealed" flags so clipboard managers skip the value.

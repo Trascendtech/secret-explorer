@@ -4,16 +4,19 @@
 //! a cloud secret manager...) through the same two operations:
 //!
 //! * `scan` lists secrets as metadata only: where they live in their source
-//!   hierarchy and how they are protected. It must not decrypt values.
+//!   hierarchy and how they are protected. It must not fetch values.
 //! * `reveal` fetches or decrypts a single value on demand.
 //!
-//! Adding a backend means implementing [`Connector`] and registering its
-//! `kind` in [`build`].
+//! Adding a backend means implementing [`Connector`], plus one arm in
+//! [`prepare`] (validate new-source settings) and one in [`build`].
 
+pub mod gcp_secret_manager;
 pub mod sops;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -41,9 +44,9 @@ pub struct SecretEntry {
     pub id: String,
     pub connector_id: String,
     pub connector_kind: String,
-    /// Position in the source hierarchy (folders, file, vault, mount...).
+    /// Position in the source hierarchy (folders, file, project, label...).
     pub source_path: Vec<String>,
-    /// Position inside the source item (nested keys).
+    /// Position inside the source item (nested keys, or the secret name).
     pub key_path: Vec<String>,
     /// Display-only metadata (encryption backend, last modified...).
     pub meta: BTreeMap<String, String>,
@@ -58,16 +61,32 @@ pub struct ScanResult {
     pub warnings: Vec<String>,
 }
 
+#[async_trait]
 pub trait Connector: Send + Sync {
-    #[allow(dead_code)] // part of the connector API; used by future multi-backend features
+    #[allow(dead_code)] // part of the connector API
     fn config(&self) -> &ConnectorConfig;
-    fn scan(&self) -> Result<ScanResult>;
-    fn reveal(&self, entry: &SecretEntry) -> Result<Zeroizing<String>>;
+    async fn scan(&self) -> Result<ScanResult>;
+    async fn reveal(&self, entry: &SecretEntry) -> Result<Zeroizing<String>>;
 }
 
-pub fn build(config: &ConnectorConfig, settings: &Settings) -> Result<Box<dyn Connector>> {
+/// Validates and normalises the settings of a source the user is adding.
+/// Returns the default display name and the settings to persist.
+pub fn prepare(kind: &str, settings: serde_json::Value) -> Result<(String, serde_json::Value)> {
+    match kind {
+        sops::KIND => sops::prepare(settings),
+        gcp_secret_manager::KIND => gcp_secret_manager::prepare(settings),
+        other => Err(AppError::msg(format!("Unknown connector type: {other}"))),
+    }
+}
+
+pub async fn build(config: &ConnectorConfig, settings: &Settings) -> Result<Arc<dyn Connector>> {
     match config.kind.as_str() {
-        sops::KIND => Ok(Box::new(sops::SopsConnector::from_config(config, settings)?)),
+        sops::KIND => Ok(Arc::new(sops::SopsConnector::from_config(
+            config, settings,
+        )?)),
+        gcp_secret_manager::KIND => Ok(Arc::new(
+            gcp_secret_manager::GcpSecretManagerConnector::from_config(config).await?,
+        )),
         other => Err(AppError::msg(format!("Unknown connector type: {other}"))),
     }
 }

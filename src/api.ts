@@ -7,6 +7,8 @@ export interface Settings {
   autoLockMinutes: number;
 }
 
+export type ConnectorKind = "sops" | "gcp-secret-manager";
+
 export interface ConnectorConfig {
   id: string;
   kind: string;
@@ -59,8 +61,8 @@ export interface ScanResponse {
 
 export const api = {
   getState: () => invoke<PublicState>("get_state"),
-  addSopsSource: (root: string, name?: string) =>
-    invoke<ConnectorConfig>("add_sops_source", { root, name: name ?? null }),
+  addConnector: (kind: ConnectorKind, settings: Record<string, unknown>, name?: string) =>
+    invoke<ConnectorConfig>("add_connector", { kind, settings, name: name ?? null }),
   removeConnector: (id: string) => invoke<void>("remove_connector", { id }),
   renameConnector: (id: string, name: string) => invoke<void>("rename_connector", { id, name }),
   updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),

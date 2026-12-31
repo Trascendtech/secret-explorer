@@ -4,6 +4,7 @@ export type NodeKind = "connector" | "folder" | "file" | "group" | "secret";
 
 export interface TreeNode {
   key: string;
+  connectorKind?: string;
   label: string;
   kind: NodeKind;
   children: TreeNode[];
@@ -32,10 +33,12 @@ export function buildSourceTree(entries: SecretEntry[], connectors: ConnectorCon
   for (const e of entries) {
     let key = e.connectorId;
     let node = child(roots, key, names.get(e.connectorId) ?? e.connectorId, "connector");
+    node.connectorKind = e.connectorKind;
     node.count++;
     e.sourcePath.forEach((seg, i) => {
       key += SEP + seg;
-      const kind = i === e.sourcePath.length - 1 ? "file" : "folder";
+      // Only file-based connectors (SOPS) end their source path in a file.
+      const kind = e.connectorKind === "sops" && i === e.sourcePath.length - 1 ? "file" : "folder";
       node = child(node.children, key, seg, kind);
       node.count++;
     });
