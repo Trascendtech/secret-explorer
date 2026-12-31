@@ -15,6 +15,7 @@
 | Rust core | Trusted | Holds the store key in memory and runs connectors |
 | Webview UI | Untrusted | Renders data from files; could be the target of injected content |
 | `sops` binary | Trusted | Resolved from known paths or set by the user |
+| Cloud APIs (Secret Manager) | Trusted over TLS | Official client with ADC; Google's IAM decides what each user can list or read |
 | Source files | Untrusted input | They come from git and may be malformed or hostile |
 
 ## Controls
@@ -39,6 +40,9 @@
   - A strict CSP: no remote origins and no inline scripts.
   - `freezePrototype`.
   - Capabilities limited to `core:default`, the folder picker and confirm dialogs.
+- **Least privilege per backend.** Listing and revealing are separate permissions
+  (for example `secretmanager.viewer` vs `secretAccessor`). Someone who can only list
+  sees the tree but cannot reveal values.
 - **Read-only.** No connector writes to its source in this version.
 
 ## Out of scope / known limits
@@ -54,6 +58,9 @@
   when you do not need to see the value.
 - **`sops` stderr** is shown in error messages, truncated. sops does not print
   plaintext on errors.
+- **Cloud SDK buffers.** The payload returned by the Secret Manager client lives
+  briefly in a buffer that we cannot zero. It is copied into a `Zeroizing` string and
+  then dropped.
 
 ## Future: browser extension
 

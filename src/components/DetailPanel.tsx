@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, type ConnectorConfig, type Organization, type SecretEntry, type Settings } from "../api";
 import { displayName } from "../tree";
-import { t } from "../i18n";
+import { t, type Key } from "../i18n";
 
 interface Props {
   entry: SecretEntry;
@@ -91,22 +91,9 @@ export function DetailPanel({ entry, connectors, organization: org, settings, ..
       </div>
 
       <dl className="meta">
-        <dt>{t("file")}</dt>
-        <dd>{entry.meta.file}</dd>
-        <dt>{t("format")}</dt>
-        <dd>{entry.meta.format}</dd>
-        {entry.meta.encryption && (
-          <>
-            <dt>{t("encryption")}</dt>
-            <dd className="pre">{entry.meta.encryption}</dd>
-          </>
-        )}
-        {entry.meta.lastModified && (
-          <>
-            <dt>{t("lastModified")}</dt>
-            <dd>{new Date(entry.meta.lastModified).toLocaleString()}</dd>
-          </>
-        )}
+        {META_FIELDS.filter(([k]) => entry.meta[k]).map(([k, label, kind]) => (
+          <MetaRow key={k} label={t(label)} value={entry.meta[k]} kind={kind} />
+        ))}
       </dl>
 
       <h3>{t("organize")}</h3>
@@ -185,6 +172,33 @@ export function DetailPanel({ entry, connectors, organization: org, settings, ..
         </fieldset>
       )}
     </div>
+  );
+}
+
+type MetaKind = "text" | "date" | "multiline";
+
+/** Metadata keys connectors may return, in display order. Unknown keys are ignored. */
+const META_FIELDS: [string, Key, MetaKind][] = [
+  ["file", "file", "text"],
+  ["embeddedIn", "embeddedIn", "text"],
+  ["format", "format", "text"],
+  ["resource", "resource", "text"],
+  ["labels", "labels", "multiline"],
+  ["encryption", "encryption", "multiline"],
+  ["created", "created", "date"],
+  ["lastModified", "lastModified", "date"],
+  ["nextRotation", "nextRotation", "date"],
+];
+
+function MetaRow({ label, value, kind }: { label: string; value: string; kind: MetaKind }) {
+  const date = kind === "date" ? new Date(value) : null;
+  return (
+    <>
+      <dt>{label}</dt>
+      <dd className={kind === "multiline" ? "pre" : undefined}>
+        {date && !isNaN(date.getTime()) ? date.toLocaleString() : value}
+      </dd>
+    </>
   );
 }
 

@@ -245,3 +245,7 @@ input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent)
   z-index: 20;
 }
 .toast.error { background: var(--danger); color: #fff; }
+
+.row-buttons { display: flex; gap: 8px; justify-content: flex-end; }
+.add-form { border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px 12px; }
+.sources + .row-buttons { justify-content: flex-start; }

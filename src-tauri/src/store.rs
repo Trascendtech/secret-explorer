@@ -129,7 +129,13 @@ fn cipher(key: &[u8; 32]) -> XChaCha20Poly1305 {
 fn encrypt(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>> {
     let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
     let ct = cipher(key)
-        .encrypt(&nonce, Payload { msg: plain, aad: MAGIC })
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: plain,
+                aad: MAGIC,
+            },
+        )
         .map_err(|_| AppError::msg("Could not encrypt the local store"))?;
     let mut out = Vec::with_capacity(MAGIC.len() + NONCE_LEN + ct.len());
     out.extend_from_slice(MAGIC);
@@ -146,7 +152,13 @@ fn decrypt(key: &[u8; 32], blob: &[u8]) -> Result<StoreData> {
     let ct = &blob[MAGIC.len() + NONCE_LEN..];
     let plain = Zeroizing::new(
         cipher(key)
-            .decrypt(nonce, Payload { msg: ct, aad: MAGIC })
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: ct,
+                    aad: MAGIC,
+                },
+            )
             .map_err(|_| {
                 AppError::msg("Could not decrypt the local store (wrong key or tampered file)")
             })?,
@@ -182,7 +194,9 @@ fn load_or_create_key(store_exists: bool) -> Result<Zeroizing<[u8; 32]>> {
             );
             let mut key = Zeroizing::new([0u8; 32]);
             if raw.len() != 32 {
-                return Err(AppError::msg("The store key in the keychain has the wrong size"));
+                return Err(AppError::msg(
+                    "The store key in the keychain has the wrong size",
+                ));
             }
             key.copy_from_slice(&raw);
             Ok(key)
@@ -220,7 +234,10 @@ mod tests {
         s.save().unwrap();
 
         let raw = fs::read(&path).unwrap();
-        assert!(!String::from_utf8_lossy(&raw).contains("abc"), "store must not be plaintext");
+        assert!(
+            !String::from_utf8_lossy(&raw).contains("abc"),
+            "store must not be plaintext"
+        );
 
         let s2 = EncryptedStore::open_with_key(path.clone(), key()).unwrap();
         assert!(s2.data.organization.favorites.contains("abc"));

@@ -199,7 +199,7 @@ export default function App() {
             <h2>{t("noSources")}</h2>
             <p className="muted">{t("noSourcesHint")}</p>
             <button className="primary" onClick={() => setShowSettings(true)}>
-              + {t("addSopsFolder")}
+              ⚙ {t("sources")}
             </button>
           </div>
         ) : view === "source" ? (
