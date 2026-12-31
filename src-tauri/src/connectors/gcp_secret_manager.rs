@@ -119,6 +119,7 @@ impl GcpSecretManagerConnector {
             source_path,
             key_path: vec![short],
             meta: secret_meta(secret),
+            confirm: false,
             locator: json!({ "name": secret.name }),
         }
     }
@@ -210,7 +211,7 @@ fn secret_meta(s: &Secret) -> BTreeMap<String, String> {
     meta
 }
 
-fn friendly_error(raw: &str, project: &str) -> String {
+pub(crate) fn friendly_error(raw: &str, project: &str) -> String {
     let s = raw.to_lowercase();
     if s.contains("credentials")
         && (s.contains("not found") || s.contains("could not") || s.contains("default"))

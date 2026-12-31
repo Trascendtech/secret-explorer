@@ -129,6 +129,11 @@ input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent)
 .kind-secret .label { font-family: var(--mono); font-size: 13px; }
 .count { margin-left: auto; padding-right: 10px; color: var(--muted); font-size: 11px; }
 .star { color: #f0b400; }
+.lock-badge { margin-left: 4px; font-size: 11px; }
+.protected-note { color: #b7791f; margin: 0 0 8px; }
+.kinds { border: none; padding: 0; margin: 0 0 10px; display: flex; flex-direction: column; gap: 4px; }
+.kinds legend { font-size: 12px; margin-bottom: 4px; }
+select { font: inherit; padding: 6px 8px; border-radius: 6px; }
 
 .list { list-style: none; margin: 0; padding: 0; }
 .list-row { display: flex; align-items: center; border-bottom: 1px solid var(--border); }

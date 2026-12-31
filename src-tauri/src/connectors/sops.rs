@@ -192,6 +192,7 @@ impl SopsConnector {
                                     .map(KeySeg::display)
                                     .collect(),
                                 meta: meta.clone(),
+                                confirm: false,
                                 locator: json!({
                                     "file": rel_str,
                                     "embedded": doc.embedded,
@@ -225,56 +226,83 @@ impl SopsConnector {
             _ => Vec::new(),
         };
         let file = self.safe_join(rel)?;
-        let expr: String = key_path.iter().map(KeySeg::extract).collect();
+        let expr = extract_expr(&key_path);
 
-        let mut cmd = Command::new(bin);
-        cmd.arg("--decrypt")
-            .arg("--extract")
-            .arg(&expr)
-            .current_dir(&self.root);
-        // An embedded document is copied, still encrypted, to a private temp
-        // file; it is deleted when `_tmp` drops at the end of this function.
-        let _tmp;
         if embedded.is_empty() {
-            cmd.arg(&file);
-        } else {
-            let content = fs::read_to_string(&file)?;
-            let format = Format::from_path(&file).ok_or_else(|| AppError::msg("Unknown format"))?;
-            let doc = parse_tree(&content, format).map_err(AppError::msg)?;
-            let inner = get_path(&doc, &embedded)
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    AppError::msg("The embedded SOPS document moved. Refresh and try again.")
-                })?;
-            let mut tmp = tempfile::Builder::new()
-                .prefix("secret-explorer-")
-                .suffix(".yaml")
-                .tempfile()?;
-            tmp.write_all(inner.as_bytes())?;
-            tmp.flush()?;
-            cmd.arg("--input-type")
-                .arg("yaml")
-                .arg("--output-type")
-                .arg("yaml")
-                .arg(tmp.path());
-            _tmp = tmp;
+            let mut cmd = Command::new(bin);
+            cmd.arg("--decrypt")
+                .arg("--extract")
+                .arg(&expr)
+                .arg(&file)
+                .current_dir(&self.root);
+            return run_sops(cmd);
         }
-        let output = cmd.output()?;
-        let stdout = Zeroizing::new(output.stdout);
-        if !output.status.success() {
-            return Err(AppError::msg(friendly_sops_error(
-                &String::from_utf8_lossy(&output.stderr),
-            )));
-        }
-        let mut value = Zeroizing::new(
-            String::from_utf8(stdout.to_vec())
-                .map_err(|_| AppError::msg("The value is not valid UTF-8"))?,
-        );
-        if value.ends_with('\n') {
-            value.pop();
-        }
-        Ok(value)
+        let content = fs::read_to_string(&file)?;
+        let format = Format::from_path(&file).ok_or_else(|| AppError::msg("Unknown format"))?;
+        let doc = parse_tree(&content, format).map_err(AppError::msg)?;
+        let inner = get_path(&doc, &embedded)
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AppError::msg("The embedded SOPS document moved. Refresh and try again.")
+            })?;
+        decrypt_document(bin, inner, "yaml", &expr, false)
     }
+}
+
+/// Decrypts one value of a SOPS document held in memory (an embedded block,
+/// or an object read from a cluster). The document, still encrypted, is
+/// written to a private temp file that is deleted when this returns.
+/// `ignore_mac` skips the whole-document MAC; every value stays authenticated
+/// by AES-GCM with its key path as additional data.
+pub(crate) fn decrypt_document(
+    bin: &Path,
+    document: &str,
+    input_type: &str,
+    expr: &str,
+    ignore_mac: bool,
+) -> Result<Zeroizing<String>> {
+    let mut tmp = tempfile::Builder::new()
+        .prefix("secret-explorer-")
+        .suffix(&format!(".{input_type}"))
+        .tempfile()?;
+    tmp.write_all(document.as_bytes())?;
+    tmp.flush()?;
+    let mut cmd = Command::new(bin);
+    cmd.arg("--decrypt");
+    if ignore_mac {
+        cmd.arg("--ignore-mac");
+    }
+    cmd.arg("--extract")
+        .arg(expr)
+        .arg("--input-type")
+        .arg(input_type)
+        .arg("--output-type")
+        .arg(input_type)
+        .arg(tmp.path());
+    run_sops(cmd)
+}
+
+/// One step of a `sops --extract` expression for a map key or list index.
+pub(crate) fn extract_expr(path: &[KeySeg]) -> String {
+    path.iter().map(KeySeg::extract).collect()
+}
+
+fn run_sops(mut cmd: Command) -> Result<Zeroizing<String>> {
+    let output = cmd.output()?;
+    let stdout = Zeroizing::new(output.stdout);
+    if !output.status.success() {
+        return Err(AppError::msg(friendly_sops_error(
+            &String::from_utf8_lossy(&output.stderr),
+        )));
+    }
+    let mut value = Zeroizing::new(
+        String::from_utf8(stdout.to_vec())
+            .map_err(|_| AppError::msg("The value is not valid UTF-8"))?,
+    );
+    if value.ends_with('\n') {
+        value.pop();
+    }
+    Ok(value)
 }
 
 impl SopsConnector {
@@ -492,7 +520,7 @@ fn collect_leaves(v: &Value, path: &mut Vec<KeySeg>, out: &mut Vec<Vec<KeySeg>>)
 
 /// Summarises which keys protect the file. Never contains secret material:
 /// only key identifiers (KMS resource ids, age recipients, fingerprints).
-fn sops_meta(sops: &Value) -> BTreeMap<String, String> {
+pub(crate) fn sops_meta(sops: &Value) -> BTreeMap<String, String> {
     let mut meta = BTreeMap::new();
     if let Some(lm) = sops.get("lastmodified").and_then(Value::as_str) {
         meta.insert("lastModified".into(), lm.to_string());

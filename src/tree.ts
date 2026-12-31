@@ -37,8 +37,11 @@ export function buildSourceTree(entries: SecretEntry[], connectors: ConnectorCon
     node.count++;
     e.sourcePath.forEach((seg, i) => {
       key += SEP + seg;
-      // Only file-based connectors (SOPS) end their source path in a file.
-      const kind = e.connectorKind === "sops" && i === e.sourcePath.length - 1 ? "file" : "folder";
+      // SOPS paths end in a file and Kubernetes paths in an object.
+      const kind =
+        (e.connectorKind === "sops" || e.connectorKind === "kubernetes") && i === e.sourcePath.length - 1
+          ? "file"
+          : "folder";
       node = child(node.children, key, seg, kind);
       node.count++;
     });

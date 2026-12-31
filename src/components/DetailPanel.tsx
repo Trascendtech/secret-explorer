@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errorMessage, type ConnectorConfig, type Organization, type SecretEntry, type Settings } from "../api";
+import { api, errorMessage, isCancelled, type ConnectorConfig, type Organization, type SecretEntry, type Settings } from "../api";
 import { displayName } from "../tree";
 import { t, type Key } from "../i18n";
 
@@ -39,10 +39,10 @@ export function DetailPanel({ entry, connectors, organization: org, settings, ..
   const reveal = async () => {
     setBusy(true);
     try {
-      setValue(await api.revealSecret(entry.id));
+      setValue(await api.revealSecret(entry.id, t("confirmProtected")));
       setLeft(settings.revealHideSecs || 20);
     } catch (e) {
-      p.onError(errorMessage(e));
+      if (!isCancelled(e)) p.onError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -51,10 +51,10 @@ export function DetailPanel({ entry, connectors, organization: org, settings, ..
   const copy = async () => {
     setBusy(true);
     try {
-      const secs = await api.copySecret(entry.id);
+      const secs = await api.copySecret(entry.id, t("confirmProtected"));
       p.onInfo(t("copied", { s: secs }));
     } catch (e) {
-      p.onError(errorMessage(e));
+      if (!isCancelled(e)) p.onError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -72,6 +72,8 @@ export function DetailPanel({ entry, connectors, organization: org, settings, ..
           <span key={i}>{s}</span>
         ))}
       </p>
+
+      {entry.confirm && <p className="protected-note small">🔒 {t("protectedNote")}</p>}
 
       <div className="value-box">
         <code className={value === null ? "masked" : "revealed"}>{value ?? "••••••••••••"}</code>
@@ -179,6 +181,14 @@ type MetaKind = "text" | "date" | "multiline";
 
 /** Metadata keys connectors may return, in display order. Unknown keys are ignored. */
 const META_FIELDS: [string, Key, MetaKind][] = [
+  ["namespace", "namespace", "text"],
+  ["object", "object", "text"],
+  ["secretType", "secretType", "text"],
+  ["origin", "origin", "text"],
+  ["generates", "generates", "text"],
+  ["syncedTo", "syncedTo", "multiline"],
+  ["provider", "provider", "text"],
+  ["managedBy", "managedBy", "text"],
   ["file", "file", "text"],
   ["embeddedIn", "embeddedIn", "text"],
   ["format", "format", "text"],
